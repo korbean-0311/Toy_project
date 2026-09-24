@@ -161,6 +161,10 @@ body {
   -webkit-overflow-scrolling: touch;
 }
 
+/* 화면마다 app.js 가 새로 끼워주는 그릇. 늦게 온 응답이 다음 화면을 덮지 못하게 하려고
+   두는 것일 뿐이라, 레이아웃에서는 없는 셈 친다 (안의 .gate 가 .screen 높이를 그대로 쓴다). */
+.view { display: contents; }
+
 .pad { padding: 16px 14px calc(20px + env(safe-area-inset-bottom)); display: grid; gap: 16px; }
 
 .tabbar {
@@ -638,6 +642,11 @@ input:focus, select:focus {
   padding: 9px 12px 9px;
   display: grid;
   gap: 3px;
+  /* 기록이 수백 개로 쌓여도 화면 밖 카드는 배치·그리기를 건너뛴다.
+     건너뛰는 동안 쓸 높이는 한줄평이 있는 카드의 내용 높이(여백 빼고)에 맞춰둔다.
+     한 번 그려진 카드는 실제 높이를 기억한다(auto). */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 100px;
 }
 
 .slim-head { display: flex; align-items: center; }
@@ -789,6 +798,8 @@ input:focus, select:focus {
   aspect-ratio: var(--ar, auto);
   object-fit: cover;
 }
+/* 사진 주소를 새로 받는 동안 자리만 잡아둔다 (받고 나서 아래 내용이 밀려 내려가지 않게) */
+.preview.is-blank { aspect-ratio: var(--ar, 4 / 5); }
 
 .facts {
   margin: 0;

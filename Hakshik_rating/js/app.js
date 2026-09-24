@@ -1,13 +1,15 @@
-import { isConfigured } from './lib/supabase.js';
-import { getRole, refreshRole } from './lib/auth.js';
+import { isConfigured, db } from './lib/supabase.js';
+import { getRole, refreshRole, hasStoredSession } from './lib/auth.js';
 import { initTheme } from './theme.js';
-import { setAppbar, spinner } from './ui.js';
+import { setAppbar } from './ui.js';
 
 const screen = document.getElementById('screen');
 const tabbar = document.getElementById('tabbar');
 
 // 지금 화면이 떠날 때 불러야 할 정리 함수 (예: 댓글 실시간 구독 해제)
 let cleanup = null;
+// 화면을 그릴 때마다 올린다. 모듈을 받는 사이에 다른 화면으로 넘어갔는지 가리는 데 쓴다.
+let renderSeq = 0;
 
 const TABS = [
   { hash: '#/', label: '피드', emoji: '🍚' },
@@ -34,30 +36,43 @@ initTheme();
 window.addEventListener('hashchange', render);
 boot();
 
-// 저장된 익명 세션에 아직 역할이 붙어 있는지 서버에 한 번 확인하고 시작한다.
-// (다른 기기에서 자리를 넘겨받은 경우 등을 여기서 걸러낸다)
-async function boot() {
+// 화면부터 그린다. 서버에 물어볼 것(역할 확인, 새 목록)은 전부 그 뒤에서 한다.
+//
+// DB 가 멀어서(뭄바이) 한 번 다녀오는 데 200ms 가까이 든다. 예전에는 역할 확인이 끝나야
+// 첫 화면을 그리기 시작해서, 켤 때마다 토큰 갱신 → 역할 확인 → 목록 조회를 줄줄이 기다렸다.
+// 이제는 기기에 적어둔 역할로 바로 들어가고(실제 권한은 어차피 RLS 가 막는다), 서버 확인은
+// 뒤에서 한다. 다른 기기가 자리를 가져갔으면 그걸 알게 된 순간 PIN 화면으로 보낸다.
+function boot() {
   if (!isConfigured) return setupNotice();
 
-  // 브라우저가 저장공간을 함부로 비우지 못하게 막아둔다.
-  // 이게 걸려 있어야 세션이 오래 버틴다 (특히 iOS).
-  try {
-    await navigator.storage?.persist?.();
-  } catch {
-    /* 지원 안 하면 그냥 넘어간다 */
+  db().catch(() => {}); // 라이브러리는 지금부터 받아두기 시작한다 (기다리지는 않는다)
+
+  // 브라우저가 저장공간을 함부로 비우지 못하게 막아둔다. 이게 걸려 있어야
+  // 세션이 오래 버틴다 (특히 iOS). 결과를 기다릴 필요는 없다.
+  navigator.storage?.persist?.()?.catch(() => {});
+
+  const hadRole = Boolean(getRole());
+  render();
+
+  if (hadRole || hasStoredSession()) {
+    refreshRole()
+      .then((role) => {
+        if (!role && hadRole) go('#/login'); // 자리를 잃었다
+        else if (role && !hadRole) go(takeNext() ?? '#/'); // 세션은 살아 있었다
+      })
+      .catch(() => {
+        /* 오프라인이면 적어둔 역할로 계속 쓴다 */
+      });
   }
 
-  screen.innerHTML = spinner('들어가는 중');
-  try {
-    await refreshRole();
-  } catch {
-    // 오프라인이면 캐시된 역할로 그냥 진행한다
-  }
-  render();
-  preloadViews();
+  whenIdle(() => {
+    preloadViews();
+    registerWorker();
+  });
 }
 
 async function render() {
+  const seq = ++renderSeq;
   const hash = location.hash || '#/';
 
   if (!isConfigured) return setupNotice();
@@ -75,8 +90,16 @@ async function render() {
 
   if (route.role && role !== route.role) return go('#/');
 
-  paintTabs(hash, role);
-  screen.scrollTop = 0;
+  let view;
+  try {
+    ({ default: view } = await route.load());
+  } catch (err) {
+    if (seq === renderSeq) showError(screen, err);
+    return;
+  }
+
+  // 모듈을 받는 사이에 다른 화면으로 넘어갔으면 이건 버린다
+  if (seq !== renderSeq) return;
 
   // 앞 화면이 붙여둔 것(실시간 구독 등)을 먼저 떼어낸다
   if (cleanup) {
@@ -88,27 +111,63 @@ async function render() {
     cleanup = null;
   }
 
+  paintTabs(hash, role);
+
+  // 화면마다 새 그릇을 준다. 앞 화면이 늦게 도착한 응답으로 뭔가를 그려도
+  // 이미 떼어낸 그릇에 그려질 뿐이라 지금 화면을 덮어쓰지 못한다.
+  const host = document.createElement('div');
+  host.className = 'view';
+  screen.replaceChildren(host);
+  screen.scrollTop = 0;
+
   const params = route.params?.(hash.match(route.match)) ?? {};
   try {
-    const { default: view } = await route.load();
     // 화면이 함수를 돌려주면 떠날 때 불러줄 정리 함수로 본다
-    const teardown = await view(screen, params);
-    if (typeof teardown === 'function') cleanup = teardown;
+    const teardown = await view(host, params);
+    if (typeof teardown === 'function') {
+      if (host.isConnected) cleanup = teardown;
+      else teardown(); // 다 그리기도 전에 떠났다
+    }
   } catch (err) {
     console.error(err);
-    screen.innerHTML = `<div class="notice is-error"><b>화면을 그리지 못했어요</b><span>${err.message}</span></div>`;
+    if (host.isConnected) showError(host, err);
   }
+}
+
+function showError(el, err) {
+  el.innerHTML = `<div class="notice is-error"><b>화면을 그리지 못했어요</b><span>${err.message}</span></div>`;
 }
 
 /** 첫 화면을 그리고 난 뒤, 한가할 때 나머지 화면을 미리 받아둔다. */
 function preloadViews() {
-  const idle = window.requestIdleCallback ?? ((fn) => setTimeout(fn, 1500));
-  idle(() => {
-    import('./views/settings.js');
-    import('./views/calendar.js');
-    if (getRole() === 'uploader') import('./views/upload.js');
-    else import('./views/rate.js');
-  });
+  import('./views/feed.js');
+  import('./views/rate.js');
+  import('./views/calendar.js');
+  import('./views/settings.js');
+  import('./views/login.js');
+  if (getRole() === 'uploader') {
+    import('./views/upload.js');
+    import('./lib/recompress.js');
+  }
+}
+
+// 앱 파일을 기기에 담아두고 바로 꺼내 쓰게 한다 (sw.js 참고).
+function registerWorker() {
+  if (!('serviceWorker' in navigator)) return; // 카톡 인앱 브라우저 등
+  navigator.serviceWorker
+    .register('sw.js', { updateViaCache: 'none' })
+    .catch((err) => console.warn('서비스 워커를 등록하지 못했어요:', err));
+}
+
+function whenIdle(fn) {
+  if (window.requestIdleCallback) requestIdleCallback(fn, { timeout: 2000 });
+  else setTimeout(fn, 1200);
+}
+
+function takeNext() {
+  const next = sessionStorage.getItem('hakshik.next');
+  sessionStorage.removeItem('hakshik.next');
+  return next;
 }
 
 function paintTabs(hash, role) {

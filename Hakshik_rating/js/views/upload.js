@@ -1,13 +1,13 @@
 import { shrink } from '../lib/photo.js';
 import { readExif } from '../lib/exif.js';
 import { currentPosition, matchCafeteria } from '../lib/geo.js';
-import { listCafeterias, uploadPhoto, createMeal } from '../lib/store.js';
+import { peekCafeterias, listCafeterias, uploadPhoto, createMeal, signedUrl } from '../lib/store.js';
 import {
   mealTypeOf, MEAL_LABEL, MEAL_EMOJI, formatDate, formatTime, formatBytes, esc,
 } from '../lib/format.js';
 import { setAppbar, toast, go } from '../ui.js';
 import { shareMeal } from '../lib/share.js';
-import { invalidateMeals } from '../lib/mealcache.js';
+import { addMeal } from '../lib/mealcache.js';
 
 const SOURCE_LABEL = {
   exif: '사진에 찍힌 위치',
@@ -16,30 +16,29 @@ const SOURCE_LABEL = {
   none: '위치 없음',
 };
 
-export default async function upload(root) {
+export default function upload(root) {
   setAppbar('<div class="appbar-row"><span class="brand">📸 올리기</span></div>');
 
-  let cafeterias = [];
-  try {
-    cafeterias = await listCafeterias();
-  } catch (err) {
-    toast(err.message, { error: true });
-  }
+  // 식당 목록은 사진을 고른 뒤에야 쓰인다. 그걸 받느라 화면을 비워둘 이유가 없으므로
+  // 기기에 남겨둔 목록으로 바로 시작하고, 새 목록은 뒤에서 받아 바꿔둔다.
+  let cafeterias = peekCafeterias(); // null = 아직 모름
+  const cafesReady = listCafeterias()
+    .then((list) => {
+      cafeterias = list;
+      paintNotice();
+    })
+    .catch((err) => {
+      if (!cafeterias) toast(err.message, { error: true });
+    });
 
   // 선택한 사진에 대해 추려낸 정보
   let draft = null;
+  // 사진에 GPS 가 없을 때 쓸 단말 위치 (미리 잡기 시작한 것)
+  let position = null;
 
   root.innerHTML = `
     <div class="pad">
-      ${
-        cafeterias.length
-          ? ''
-          : `<div class="notice">
-               <b>등록된 식당이 없어요</b>
-               <span>설정에서 식당 위치를 먼저 등록하면 사진의 GPS로 자동 매칭돼요.</span>
-               <button class="btn btn-ghost btn-sm" id="toSettings">설정으로</button>
-             </div>`
-      }
+      <div id="cafeNotice" hidden></div>
 
       <div class="pick">
         <button class="pick-btn" id="camBtn">
@@ -58,38 +57,80 @@ export default async function upload(root) {
       <div id="stage"></div>
     </div>`;
 
-  root.querySelector('#toSettings')?.addEventListener('click', () => go('#/settings'));
-
   const camInput = root.querySelector('#camInput');
   const albumInput = root.querySelector('#albumInput');
   const stage = root.querySelector('#stage');
 
-  root.querySelector('#camBtn').addEventListener('click', () => camInput.click());
-  root.querySelector('#albumBtn').addEventListener('click', () => albumInput.click());
+  paintNotice();
+
+  // 파일 창은 누른 그 순간에 열어야 한다 (iOS 는 한 박자라도 늦으면 안 연다)
+  root.querySelector('#camBtn').addEventListener('click', () => {
+    warmPosition();
+    camInput.click();
+  });
+  root.querySelector('#albumBtn').addEventListener('click', () => {
+    warmPosition();
+    albumInput.click();
+  });
   camInput.addEventListener('change', () => pick(camInput.files?.[0]));
   albumInput.addEventListener('change', () => pick(albumInput.files?.[0]));
+
+  function paintNotice() {
+    const host = root.querySelector('#cafeNotice');
+    if (!host) return;
+    // 목록을 아직 모를 때는 "없다" 고 말하지 않는다
+    const none = Array.isArray(cafeterias) && !cafeterias.length;
+    host.hidden = !none;
+    host.innerHTML = none
+      ? `<div class="notice">
+           <b>등록된 식당이 없어요</b>
+           <span>설정에서 식당 위치를 먼저 등록하면 사진의 GPS로 자동 매칭돼요.</span>
+           <button class="btn btn-ghost btn-sm" id="toSettings">설정으로</button>
+         </div>`
+      : '';
+    host.querySelector('#toSettings')?.addEventListener('click', () => go('#/settings'));
+  }
+
+  /**
+   * 단말 위치를 카메라가 열리는 순간부터 잡기 시작한다. GPS 는 자리를 잡는 데 몇 초씩
+   * 걸리는데, 사진을 찍는 동안 미리 해두면 고른 뒤에 그만큼 기다리지 않는다.
+   * 권한을 이미 받은 경우에만 한다 — 아직이면 카메라 위에 권한 창이 겹쳐 떠서 헷갈린다.
+   */
+  async function warmPosition() {
+    try {
+      const status = await navigator.permissions?.query({ name: 'geolocation' });
+      if (status?.state === 'granted') position = currentPosition();
+    } catch {
+      /* 권한을 조회할 수 없으면 필요해질 때 묻는다 */
+    }
+  }
 
   async function pick(file) {
     if (!file) return;
 
     stage.innerHTML = `<div class="loading"><span class="spin"></span>사진 읽는 중</div>`;
 
-    const { coords: exifCoords, takenAt } = await readExif(file);
+    // EXIF 읽기와 사진 줄이기는 서로 기다릴 이유가 없다 — 같이 돌린다
+    const [{ coords: exifCoords, takenAt }, { blob, type, width, height }] = await Promise.all([
+      readExif(file),
+      shrink(file),
+    ]);
 
     let coords = exifCoords;
     let source = exifCoords ? 'exif' : 'none';
 
     // EXIF에 GPS가 없으면 (브라우저 카메라 촬영분은 대부분 없다) 단말 위치로 대신한다
     if (!coords) {
-      const device = await currentPosition();
+      const device = await (position ?? currentPosition());
       if (device) {
         coords = device;
         source = 'device';
       }
     }
+    position = null; // 다음 사진은 그때 위치로 다시 잡는다
 
-    const { blob, type, width, height } = await shrink(file);
-    const matched = matchCafeteria(coords, cafeterias);
+    if (!cafeterias) await cafesReady; // 처음 쓰는 기기라 남겨둔 목록이 없을 때만 기다린다
+    const matched = matchCafeteria(coords, cafeterias ?? []);
 
     draft = {
       blob,
@@ -157,7 +198,7 @@ export default async function upload(root) {
           <dd>
             <select id="cafeteriaSel">
               <option value="">— 고르지 않음 —</option>
-              ${cafeterias
+              ${(cafeterias ?? [])
                 .map(
                   (c) =>
                     `<option value="${c.id}" ${c.id === d.cafeteriaId ? 'selected' : ''}>
@@ -196,20 +237,37 @@ export default async function upload(root) {
 
     try {
       const path = await uploadPhoto(draft.blob, draft.type);
-      const meal = await createMeal({
-        photo_path: path,
-        taken_at: draft.takenAt.toISOString(),
-        meal_type: draft.mealType,
-        lat: draft.coords?.lat ?? null,
-        lng: draft.coords?.lng ?? null,
-        gps_source: draft.coords ? draft.source : 'none',
-        cafeteria_id: draft.cafeteriaId || null,
-        photo_w: draft.width,
-        photo_h: draft.height,
-      });
+      // 기록 저장과 사진 주소 발급은 서로를 기다릴 이유가 없다 — 한 번 왕복에 같이 끝낸다
+      const [meal, url] = await Promise.all([
+        createMeal({
+          photo_path: path,
+          taken_at: draft.takenAt.toISOString(),
+          meal_type: draft.mealType,
+          lat: draft.coords?.lat ?? null,
+          lng: draft.coords?.lng ?? null,
+          gps_source: draft.coords ? draft.source : 'none',
+          cafeteria_id: draft.cafeteriaId || null,
+          photo_w: draft.width,
+          photo_h: draft.height,
+        }),
+        signedUrl(path).catch(() => ''), // 못 받아도 피드가 다음에 받는다
+      ]);
 
-      invalidateMeals(); // 방금 올린 게 피드에 바로 보이게
-      done({ ...meal, cafeteria: cafeterias.find((c) => c.id === meal.cafeteria_id) ?? null });
+      const cafe = (cafeterias ?? []).find((c) => c.id === meal.cafeteria_id);
+      const full = {
+        ...meal,
+        cafeteria: cafe ? { id: cafe.id, name: cafe.name, building: cafe.building } : null,
+        rating: null,
+        commentCount: 0,
+        url,
+      };
+
+      // 피드를 열면 서버를 기다리지 않고 맨 위에 바로 뜨게 끼워두고,
+      // 그때 크게 펼쳐질 사진도 지금 받아둔다.
+      addMeal(full);
+      if (url) new Image().src = url;
+
+      done(full);
     } catch (err) {
       toast(err.message, { error: true });
       btn.disabled = false;

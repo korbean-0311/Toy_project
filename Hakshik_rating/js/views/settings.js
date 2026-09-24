@@ -1,4 +1,4 @@
-import { listCafeterias, saveCafeteria, deleteCafeteria } from '../lib/store.js';
+import { peekCafeterias, listCafeterias, saveCafeteria, deleteCafeteria } from '../lib/store.js';
 import { currentPosition } from '../lib/geo.js';
 import { getRole, isUploader, releaseDevice, ROLES } from '../lib/auth.js';
 import { MODES, getMode, setMode } from '../theme.js';
@@ -8,22 +8,43 @@ import { setAppbar, spinner, errorBox, toast, go } from '../ui.js';
 
 export default async function settings(root) {
   setAppbar('<div class="appbar-row"><span class="brand">⚙️ 설정</span></div>');
-  root.innerHTML = spinner();
 
-  let cafeterias;
-  try {
-    cafeterias = await listCafeterias();
-  } catch (err) {
-    root.innerHTML = errorBox(esc(err.message));
-    return;
-  }
+  // 식당 목록은 기기에 남겨둔 걸로 바로 그리고, 새 목록은 뒤에서 받아 목록 부분만 갈아끼운다.
+  // (폼을 쓰는 중일 수 있으므로 화면 전체를 다시 그리지 않는다)
+  let cafeterias = peekCafeterias();
 
   let editing = null; // 수정 중인 식당, 새로 추가면 null
   // 식당은 처음에 한 번 등록하고 나면 거의 안 건드리므로 폼은 접어둔다.
   // 수정을 누르면 그때 펼친다.
   let formOpen = false;
 
-  render();
+  if (cafeterias) render();
+  else root.innerHTML = spinner();
+
+  try {
+    const fresh = await listCafeterias();
+    if (!root.isConnected) return; // 그새 다른 화면으로 넘어갔다
+    const first = !cafeterias;
+    const changed = JSON.stringify(fresh) !== JSON.stringify(cafeterias);
+    cafeterias = fresh;
+    if (first) render();
+    else if (changed) paintRows();
+  } catch (err) {
+    if (!root.isConnected) return;
+    if (!cafeterias) root.innerHTML = errorBox(esc(err.message));
+    else toast('새로 불러오지 못했어요', { error: true });
+  }
+
+  function paintRows() {
+    const rows = root.querySelector('#rows');
+    if (rows) rows.innerHTML = rowsHtml();
+  }
+
+  function rowsHtml() {
+    return cafeterias.length
+      ? cafeterias.map(row).join('')
+      : '<li class="row-empty">등록된 식당이 없어요.</li>';
+  }
 
   function render() {
     const role = ROLES[getRole()];
@@ -36,13 +57,7 @@ export default async function settings(root) {
             사진의 GPS가 등록한 좌표의 반경 안에 들어오면 그 식당으로 자동 매칭돼요.
             식당에 서 있을 때 <b>현재 위치 넣기</b>를 누르는 게 제일 정확합니다.
           </p>
-          <ul class="rows" id="rows">
-            ${
-              cafeterias.length
-                ? cafeterias.map(row).join('')
-                : '<li class="row-empty">등록된 식당이 없어요.</li>'
-            }
-          </ul>
+          <ul class="rows" id="rows">${rowsHtml()}</ul>
         </section>
 
         <section class="card">
@@ -145,6 +160,45 @@ export default async function settings(root) {
     bind();
   }
 
+  /**
+   * 앱 파일을 서버의 최신본으로 갈아끼운다. 성공하면 true — 그다음 새로고침하면 새 버전이 뜬다.
+   *
+   * 서비스 워커가 있으면 그게 들고 있는 사본을 통째로 새로 받게 한다 (sw.js 의 refresh).
+   * 없는 환경(첫 방문, 카톡 인앱 브라우저 등)이면 이 페이지가 불러온 같은-출처 파일을
+   * 브라우저 캐시를 무시하고 다시 받아둔다.
+   */
+  async function updateApp() {
+    const worker = navigator.serviceWorker?.controller;
+    if (worker) {
+      // 서비스 워커 코드 자체가 바뀌었으면 그것도 같이 받아둔다 (결과는 안 기다린다)
+      navigator.serviceWorker.getRegistration().then((reg) => reg?.update()).catch(() => {});
+      const reply = await askWorker(worker, { type: 'refresh' });
+      return Boolean(reply?.ok);
+    }
+
+    const urls = new Set([
+      location.href.split('#')[0],
+      new URL('manifest.webmanifest', location.href).href,
+    ]);
+    for (const entry of performance.getEntriesByType('resource')) {
+      if (entry.name.startsWith(location.origin)) urls.add(entry.name);
+    }
+    await Promise.all([...urls].map((u) => fetch(u, { cache: 'reload' }).catch(() => {})));
+    return true;
+  }
+
+  function askWorker(worker, message, timeout = 20_000) {
+    return new Promise((resolve) => {
+      const { port1, port2 } = new MessageChannel();
+      const timer = setTimeout(() => resolve(null), timeout);
+      port1.onmessage = (e) => {
+        clearTimeout(timer);
+        resolve(e.data);
+      };
+      worker.postMessage(message, [port2]);
+    });
+  }
+
   function row(c) {
     return `
       <li class="row">
@@ -224,23 +278,19 @@ export default async function settings(root) {
       render();
     });
 
-    // 이 페이지가 실제로 불러온 같은-출처 파일을 전부 캐시 무시하고 다시 받아온다.
     // localStorage 는 건드리지 않으므로 로그인 자리를 잃지 않는다
     // (iOS 에서 '방문 기록 및 웹사이트 데이터 지우기' 를 하면 그게 같이 날아간다).
     root.querySelector('#refreshBtn').addEventListener('click', async (e) => {
       e.target.disabled = true;
       e.target.textContent = '받는 중…';
 
-      const urls = new Set([
-        location.href.split('#')[0],
-        new URL('manifest.webmanifest', location.href).href,
-      ]);
-      for (const entry of performance.getEntriesByType('resource')) {
-        if (entry.name.startsWith(location.origin)) urls.add(entry.name);
+      if (await updateApp()) {
+        location.reload();
+        return;
       }
-
-      await Promise.all([...urls].map((u) => fetch(u, { cache: 'reload' }).catch(() => {})));
-      location.reload();
+      e.target.disabled = false;
+      e.target.textContent = '새 버전 받기';
+      toast('새 버전을 받지 못했어요. 인터넷 연결을 확인해주세요', { error: true });
     });
 
     root.querySelector('#themeSeg').addEventListener('click', (e) => {

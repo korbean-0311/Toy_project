@@ -42,6 +42,31 @@
   <link rel="icon" type="image/png" sizes="32x32" href="icon-32.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
   <link rel="stylesheet" href="css/style.css" />
+
+  <!-- Supabase 로 가는 연결(DNS·TCP·TLS)을 HTML 을 읽는 순간부터 미리 열어둔다.
+       데이터 요청(fetch)과 사진(img)은 브라우저가 연결을 따로 쓰므로 둘 다 연다.
+       주소는 js/config.js 의 SUPABASE_URL 과 같아야 한다. -->
+  <link rel="preconnect" href="https://opzhnmggxnjlhlhaiile.supabase.co" crossorigin />
+  <link rel="preconnect" href="https://opzhnmggxnjlhlhaiile.supabase.co" />
+
+  <!-- 첫 화면(피드)에 필요한 모듈을 한꺼번에 받아둔다. 이게 없으면 브라우저는 app.js 를
+       읽고 나서야 그다음 파일을, 그걸 읽고 나서야 또 그다음 파일을 알게 된다.
+       서비스 워커가 없을 때(첫 방문, 카톡 인앱 브라우저)만 한다. 있으면 어차피 기기에서
+       바로 나오는데, 미리 받기와 겹치면 크롬이 같은 파일을 한 번 더 꺼낸다. -->
+  <script>
+    if (!(navigator.serviceWorker && navigator.serviceWorker.controller)) {
+      [
+        'js/config.js', 'js/lib/supabase.js', 'js/lib/store.js', 'js/lib/mealcache.js',
+        'js/lib/auth.js', 'js/theme.js', 'js/ui.js', 'js/lib/format.js', 'js/lib/share.js',
+        'js/views/mealcard.js', 'js/views/feed.js',
+      ].forEach(function (href) {
+        var link = document.createElement('link');
+        link.rel = 'modulepreload';
+        link.href = href;
+        document.head.appendChild(link);
+      });
+    }
+  </script>
 </head>
 <body>
   <div class="app">

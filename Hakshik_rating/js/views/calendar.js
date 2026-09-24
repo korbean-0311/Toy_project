@@ -4,7 +4,7 @@
 // 기록이 있는 날만 누를 수 있고, 누르면 달력 바로 아래에 그날 카드가 펼쳐진다.
 
 import { getRole } from '../lib/auth.js';
-import { peekMeals, loadMeals, setMeals, stampMeals, dayKey } from '../lib/mealcache.js';
+import { peekMeals, loadMeals, removeMeal, stampMeals, dayKey } from '../lib/mealcache.js';
 import { MEAL_EMOJI, MEAL_LABEL, esc } from '../lib/format.js';
 import { openCard, bindCards } from './mealcard.js';
 import { setAppbar, spinner, errorBox, toast, go } from '../ui.js';
@@ -28,6 +28,16 @@ export default async function calendar(root) {
     </div>`);
   document.getElementById('backBtn').addEventListener('click', () => go('#/'));
 
+  // 그날 카드의 버튼들. 그릇에 한 번만 걸어두면 날짜를 바꿔 다시 그려도 그대로 먹는다.
+  bindCards(root, {
+    getMeals: () => meals,
+    onDeleted: (id) => {
+      meals = removeMeal(id);
+      regroup();
+      render();
+    },
+  });
+
   if (meals.length) {
     regroup();
     render();
@@ -37,6 +47,7 @@ export default async function calendar(root) {
 
   try {
     const fresh = await loadMeals();
+    if (!root.isConnected) return; // 그새 다른 화면으로 넘어갔다
     const isNew = stampMeals(fresh) !== stampMeals(meals);
     meals = fresh;
     if (isNew || !root.querySelector('.cal')) {
@@ -44,6 +55,7 @@ export default async function calendar(root) {
       render();
     }
   } catch (err) {
+    if (!root.isConnected) return;
     if (!meals.length) root.innerHTML = errorBox(esc(err.message));
     else toast('새로 불러오지 못했어요', { error: true });
   }
@@ -165,20 +177,7 @@ export default async function calendar(root) {
 
   function paintDay() {
     const host = root.querySelector('#dayBlock');
-    if (!host) return;
-    host.innerHTML = dayBlock();
-    bindDayCards();
-  }
-
-  function bindDayCards() {
-    bindCards(root.querySelector('#dayBlock') ?? root, {
-      getMeals: () => meals,
-      onDeleted: (id) => {
-        meals = setMeals(meals.filter((m) => m.id !== id));
-        regroup();
-        render();
-      },
-    });
+    if (host) host.innerHTML = dayBlock();
   }
 
   function bind() {
@@ -204,7 +203,5 @@ export default async function calendar(root) {
         paintDay();
       });
     });
-
-    bindDayCards();
   }
 }

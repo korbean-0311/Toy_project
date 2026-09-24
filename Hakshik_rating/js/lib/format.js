@@ -8,21 +8,21 @@ export function mealTypeOf(date) {
 export const MEAL_LABEL = { lunch: '점심', dinner: '저녁' };
 export const MEAL_EMOJI = { lunch: '☀️', dinner: '🌙' };
 
+// 포매터는 만드는 게 비싸다 (카드 하나에 두 번씩 부르므로 매번 만들면 기록 수만큼 쌓인다).
+// 한 번 만들어 계속 쓴다.
+const DATE_FORMAT = new Intl.DateTimeFormat('ko-KR', {
+  month: 'numeric',
+  day: 'numeric',
+  weekday: 'short',
+});
+const TIME_FORMAT = new Intl.DateTimeFormat('ko-KR', { hour: 'numeric', minute: '2-digit' });
+
 export function formatDate(value) {
-  const d = value instanceof Date ? value : new Date(value);
-  return new Intl.DateTimeFormat('ko-KR', {
-    month: 'numeric',
-    day: 'numeric',
-    weekday: 'short',
-  }).format(d);
+  return DATE_FORMAT.format(value instanceof Date ? value : new Date(value));
 }
 
 export function formatTime(value) {
-  const d = value instanceof Date ? value : new Date(value);
-  return new Intl.DateTimeFormat('ko-KR', {
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(d);
+  return TIME_FORMAT.format(value instanceof Date ? value : new Date(value));
 }
 
 export function formatBytes(bytes) {

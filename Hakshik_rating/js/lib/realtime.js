@@ -4,13 +4,14 @@
 // 목록을 다시 받아온다. 삭제로 딸려 사라진 답글까지 한 번에 맞출 수 있고,
 // 이벤트를 놓쳐도 다음 신호에서 복구되기 때문이다.
 
-import { supabase } from './supabase.js';
+import { db } from './supabase.js';
 
 /**
  * 이 기록의 댓글이 바뀌면 onChange 를 부른다.
  * @returns {() => void} 구독 해제
  */
 export function watchComments(mealId, onChange) {
+  let supabase = null;
   let channel = null;
   let stopped = false;
 
@@ -22,6 +23,7 @@ export function watchComments(mealId, onChange) {
 
   (async () => {
     try {
+      supabase = await db();
       // RLS 를 통과하려면 실시간 연결도 지금 세션의 토큰을 들고 있어야 한다
       const { data } = await supabase.auth.getSession();
       if (data.session) await supabase.realtime.setAuth(data.session.access_token);
@@ -29,7 +31,7 @@ export function watchComments(mealId, onChange) {
       /* 토큰을 못 실어도 구독 자체는 시도해본다 */
     }
 
-    if (stopped) return;
+    if (stopped || !supabase) return;
 
     channel = supabase
       .channel(`comments-${mealId}`)

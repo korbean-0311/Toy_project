@@ -69,10 +69,15 @@ export function openCard(m, { role, collapsible = false, eager = false } = {}) {
     cardActions(m, role) +
     (collapsible ? `<button class="btn btn-ghost btn-sm" data-toggle="${m.id}">접기</button>` : '');
 
+  // 사진 주소가 아직 없으면 (서명이 만료돼 새로 받는 중) 빈 사진 대신 카드 바탕만 둔다
+  const img = m.url
+    ? `<img class="story-img" src="${esc(m.url)}" alt=""
+            ${eager ? 'fetchpriority="high" decoding="async"' : 'loading="lazy" decoding="async"'} />`
+    : '';
+
   return `
     <article class="story"${aspectStyle(m)}>
-      <img class="story-img" src="${esc(m.url)}" alt=""
-           ${eager ? 'fetchpriority="high" decoding="async"' : 'loading="lazy" decoding="async"'} />
+      ${img}
       <div class="story-veil"></div>
       <div class="story-body">
         <div class="story-meta">
@@ -121,18 +126,21 @@ export function slimCard(m, { role } = {}) {
 
 /**
  * 카드 안 버튼들을 연결한다. 피드와 달력이 같은 동작을 쓴다.
+ *
+ * 화면 그릇(root)에 한 번만 건다. 카드를 다시 그려도 클릭은 그릇까지 올라오므로
+ * 그릴 때마다 버튼 수백 개에 하나하나 다시 걸 필요가 없다.
  * @param {object} o
  * @param {() => object[]} o.getMeals   지금 화면에 있는 기록들
  * @param {(id: string) => void} [o.onDeleted]  삭제가 끝난 뒤
  * @param {(id: string) => void} [o.onToggle]   사진 펼치기/접기
  */
 export function bindCards(root, { getMeals, onDeleted, onToggle }) {
-  root.querySelectorAll('[data-action]').forEach((btn) => {
-    btn.addEventListener('click', () => act(btn.dataset.action, btn.dataset.id));
-  });
+  root.addEventListener('click', (e) => {
+    const toggle = e.target.closest('[data-toggle]');
+    if (toggle) return onToggle?.(toggle.dataset.toggle);
 
-  root.querySelectorAll('[data-toggle]').forEach((btn) => {
-    btn.addEventListener('click', () => onToggle?.(btn.dataset.toggle));
+    const btn = e.target.closest('[data-action]');
+    if (btn) act(btn.dataset.action, btn.dataset.id);
   });
 
   async function act(action, id) {

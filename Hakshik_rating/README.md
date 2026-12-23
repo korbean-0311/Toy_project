@@ -138,6 +138,10 @@ Cloudflare Pages 중 하나에 연결하면 HTTPS 주소가 나온다. 그 주�
   잘려나간다. 피드에 사진이 한 장만 펼쳐지므로 높이가 달라져도 보기 나쁘지 않다.
   크기는 올릴 때 `photo_w`/`photo_h` 에 같이 저장한다 — 사진을 받아봐야 알 수 있으면
   로딩 중에 카드 높이가 튄다. 크기가 없는 예전 기록은 4:5 로 본다.
+- **Supabase 는 7일 동안 안 쓰면 멈춘다** (무료 플랜). 멈추면 앱에 `Load failed` 가 뜨고, 대시보드에서
+  **Resume project** 를 눌러야 살아난다. 그러지 않게 GitHub Actions 가 하루 두 번 DB 를 조회한다
+  (`.github/workflows/hakshik-keepalive.yml`). 공개 레포는 60일 동안 커밋이 없으면 GitHub 이 이
+  예약 실행을 끄므로, 그때는 Actions 탭에서 **Enable workflow** 를 누른다.
 - 사진은 올릴 때 긴 변 1080px JPEG로 다시 구워서 보낸다 (폰 원본 3MB 기준 200KB 안팎).
   이 과정에서 EXIF가 떨어져 나가므로
   Storage에 남는 파일에는 위치 정보가 없다 (좌표는 DB 컬럼에만 들어간다).

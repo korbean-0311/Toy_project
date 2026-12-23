@@ -1,0 +1,39 @@
+# Hakshik_rating 의 Supabase 가 멈추지 않게 하루 두 번 DB 를 조회한다.
+#
+# 무료 프로젝트는 7일 동안 조회가 거의 없으면 자동으로 멈추고, 멈추면 앱에서 "Load failed" 가
+# 뜬다. 문서상 "하루에 몇 번 DB 를 조회하는 정도" 면 활동으로 치므로 테이블마다 한 번씩 읽는다.
+# 로그인 없이 읽는 거라 RLS 가 막아서 결과는 늘 빈 목록이다. 데이터는 보이지도 바뀌지도 않는다.
+#
+# 실패하면(= 서버가 이미 멈췄으면) GitHub 이 메일로 알려준다.
+# 공개 레포는 60일 동안 커밋이 없으면 GitHub 이 예약 실행을 끈다. 그때는 Actions 탭에서
+# 이 작업을 골라 Enable workflow 를 누른다.
+name: Hakshik keepalive
+
+on:
+  schedule:
+    - cron: '23 1,9 * * *' # 한국시간 10:23, 18:23 (정각은 GitHub 이 붐벼서 밀리거나 빠진다)
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Read each table once
+        env:
+          CONFIG: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/Hakshik_rating/js/config.js
+        run: |
+          set -euo pipefail
+          get() { curl -fsS --retry 4 --retry-delay 15 --retry-all-errors --max-time 30 "$@"; }
+
+          # 주소와 공개키는 앱이 쓰는 config.js 에서 읽는다 (바뀌어도 여기는 안 고쳐도 된다)
+          config=$(get "$CONFIG")
+          url=$(sed -n "s/^export const SUPABASE_URL = '\(.*\)';.*/\1/p" <<<"$config")
+          key=$(sed -n "s/^export const SUPABASE_ANON_KEY = '\(.*\)';.*/\1/p" <<<"$config")
+          [ -n "$url" ] && [ -n "$key" ] || { echo "config.js 에서 주소나 키를 못 읽었다"; exit 1; }
+
+          for table in meals ratings comments cafeterias; do
+            get -o /dev/null -w "$table %{http_code}\n" -H "apikey: $key" "$url/rest/v1/$table?select=id&limit=1"
+          done

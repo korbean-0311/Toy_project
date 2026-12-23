@@ -5,7 +5,7 @@ import { APP_VERSION } from '../config.js';
 
 /** 서버에 지금 버전과 다른 버전이 올라와 있으면 그 이름, 아니면 null. */
 export async function newerVersion() {
-  // 주소에 물음표를 붙여야 서비스 워커도 GitHub 의 10분 캐시도 거치지 않는다
+  // 주소에 물음표를 붙여야 서비스 워커가 기기 사본을 주지 않고 서버까지 보낸다
   const res = await fetch(`js/config.js?t=${Date.now()}`, { cache: 'no-store' });
   const latest = (await res.text()).match(/APP_VERSION = '([^']+)'/)?.[1];
   return latest && latest !== APP_VERSION ? latest : null;

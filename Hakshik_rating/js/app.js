@@ -1,5 +1,6 @@
 import { isConfigured, db } from './lib/supabase.js';
 import { getRole, refreshRole, hasStoredSession } from './lib/auth.js';
+import { newerVersion, updateApp } from './lib/update.js';
 import { initTheme } from './theme.js';
 import { setAppbar } from './ui.js';
 
@@ -10,6 +11,8 @@ const tabbar = document.getElementById('tabbar');
 let cleanup = null;
 // 화면을 그릴 때마다 올린다. 모듈을 받는 사이에 다른 화면으로 넘어갔는지 가리는 데 쓴다.
 let renderSeq = 0;
+// 새 버전을 받아뒀는데 쓰던 게 날아갈까 봐 새로고침을 미뤄둔 상태
+let updateReady = false;
 
 const TABS = [
   { hash: '#/', label: '피드', emoji: '🍚' },
@@ -33,7 +36,15 @@ const ROUTES = [
 ];
 
 initTheme();
-window.addEventListener('hashchange', render);
+window.addEventListener('hashchange', () => {
+  // 화면을 옮기는 순간엔 잃을 게 없다. 미뤄둔 새 버전으로 여기서 갈아탄다.
+  if (updateReady) location.reload();
+  else render();
+});
+document.addEventListener('visibilitychange', () => {
+  // 홈 화면 앱은 껐다 켜도 새로 뜨는 게 아니라 그대로 되살아난다. 그때도 확인한다.
+  if (document.visibilityState === 'visible') checkForUpdate();
+});
 boot();
 
 // 화면부터 그린다. 서버에 물어볼 것(역할 확인, 새 목록)은 전부 그 뒤에서 한다.
@@ -68,7 +79,26 @@ function boot() {
   whenIdle(() => {
     preloadViews();
     registerWorker();
+    checkForUpdate();
   });
+}
+
+// 서버에 새 버전이 올라와 있으면 받아서 바로 갈아탄다. 사용자가 뭘 누를 필요가 없다.
+async function checkForUpdate() {
+  if (updateReady || !navigator.serviceWorker?.controller) return;
+  try {
+    const latest = await newerVersion();
+    // 한 번 갈아탔는데도 그대로면 다시 하지 않는다 (새로고침이 끝없이 도는 걸 막는다)
+    if (!latest || sessionStorage.getItem('hakshik.updated') === latest) return;
+    if (!(await updateApp())) return;
+
+    sessionStorage.setItem('hakshik.updated', latest);
+    updateReady = true;
+    // 사진을 올리거나 글을 쓰는 화면이면 거기서 나갈 때 갈아탄다
+    if (['', '#/', '#/calendar'].includes(location.hash)) location.reload();
+  } catch {
+    /* 오프라인이면 다음에 다시 본다 */
+  }
 }
 
 async function render() {

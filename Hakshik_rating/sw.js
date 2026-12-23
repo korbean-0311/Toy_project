@@ -6,10 +6,12 @@
 // 덤으로, 전파가 안 잡히는 곳에서도 앱은 뜬다 (마지막으로 본 목록까지 보인다).
 //
 // 새 버전은 이렇게 들어온다.
-//   · 앱을 켜고 몇 초 뒤(그 화면이 쓸 코드를 다 불러간 뒤) 서버의 파일들을 한꺼번에 확인한다.
+//   · 앱이 켜지거나 다시 앞으로 나올 때 js/config.js 의 APP_VERSION 을 서버 것과 비교하고,
+//     다르면 여기에 refresh 를 부탁한 뒤 새로고침한다 (js/app.js 의 checkForUpdate).
+//     그래서 배포할 때 APP_VERSION 을 안 올리면 폰에 안 들어간다.
 //   · 전부 받아본 뒤 하나라도 실패하면 아무것도 안 바꾼다. 다 받았을 때만 통째로 바꾼다.
 //     파일마다 따로 갈아끼우면 새 app.js 와 옛 feed.js 가 섞여서 앱이 깨질 수 있다.
-//   · 그래서 배포하면 그다음 번에 켤 때 새 버전이 뜬다. 바로 보려면 설정의 '새 버전 받기'.
+//   · 앱 코드가 망가져서 위의 확인을 못 하더라도 고칠 수 있게, 켠 지 몇 초 뒤 여기서도 확인한다.
 //
 // Supabase(데이터·사진)는 건드리지 않는다. 그쪽은 늘 네트워크로 간다.
 // 이 파일을 고치면 브라우저가 알아서 새 워커로 갈아끼운다 (따로 버전을 올릴 필요 없다).
@@ -42,6 +44,7 @@ const SHELL = [
   'js/lib/share.js',
   'js/lib/store.js',
   'js/lib/supabase.js',
+  'js/lib/update.js',
   'js/views/calendar.js',
   'js/views/feed.js',
   'js/views/login.js',
@@ -68,7 +71,7 @@ self.addEventListener('install', (event) => {
       // 그대로 둔다 — 지금 열린 화면이 쓰는 파일을 도중에 바꾸지 않으려는 것.
       // 새 버전으로 갈아끼우는 건 refresh 가 한다.
       const have = new Set((await cache.keys()).map((r) => r.url));
-      if (SHELL.some((path) => !have.has(abs(path)))) await refresh();
+      if ((await isStuck(cache)) || SHELL.some((path) => !have.has(abs(path)))) await refresh();
       await self.skipWaiting();
     })(),
   );
@@ -94,11 +97,14 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(entry());
     event.waitUntil(
       wait(CHECK_DELAY)
-        .then(refresh)
+        .then(refreshIfNew)
         .catch(() => {}), // 오프라인이면 다음에 켤 때 다시 본다
     );
     return;
   }
+
+  // 물음표가 붙은 건 서버에 직접 묻는 요청이다 (버전 확인)
+  if (new URL(req.url).search) return;
 
   if (req.url.startsWith(SCOPE)) event.respondWith(cacheFirst(SHELL_CACHE, req));
   else if (PINNED.test(req.url)) event.respondWith(cacheFirst(LIB_CACHE, req));
@@ -130,7 +136,7 @@ async function entry() {
   if (hit) return hit;
 
   const res = await fetch(ENTRY);
-  if (res.ok) cache.put(ENTRY, await plain(res.clone())).catch(() => {});
+  if (res.ok) cache.put(ENTRY, await copy(res.clone())).catch(() => {});
   return res;
 }
 
@@ -140,7 +146,10 @@ async function cacheFirst(name, req) {
   if (hit) return hit;
 
   const res = await fetch(req);
-  if (res.ok) cache.put(req, res.clone()).catch(() => {});
+  if (res.ok) {
+    const saved = name === SHELL_CACHE ? await copy(res.clone()) : res.clone();
+    cache.put(req, saved).catch(() => {});
+  }
   return res;
 }
 
@@ -148,15 +157,17 @@ async function cacheFirst(name, req) {
  * 담아둔 파일을 서버의 것으로 맞춘다. 전부 받아본 뒤 하나라도 실패하면 아무것도 안 바꾸고,
  * 다 받았을 때만 한꺼번에 바꾼다. 바뀐 파일 수를 돌려준다.
  *
- * 매번 서버에 직접 묻는다 (no-cache). 브라우저의 10분 캐시를 거치면 파일마다 캐시에 들어간
- * 시각이 달라서 일부는 옛것, 일부는 새것을 받아올 수 있다. 안 바뀐 파일은 304 로 짧게 끝난다.
+ * 매번 주소에 시각을 붙여 받는다. 그래야 브라우저와 GitHub 양쪽의 10분 캐시를 다 건너뛴다.
+ * 캐시를 거치면 배포 직후에 옛 파일이 오거나, 일부만 새것이라 섞일 수 있다.
  */
 async function refresh() {
   const cache = await caches.open(SHELL_CACHE);
-  const urls = [...new Set([...SHELL.map(abs), ...(await cache.keys()).map((r) => r.url)])];
+  const kept = (await cache.keys()).map((r) => r.url);
+  for (const u of kept) if (u.includes('?')) await cache.delete(u);
+  const urls = [...new Set([...SHELL.map(abs), ...kept.filter((u) => !u.includes('?'))])];
 
   // 1) 전부 받아본다. 네트워크가 끊기면 여기서 멈추고 아무것도 안 바꾼다.
-  const got = await Promise.all(urls.map(async (u) => [u, await fetch(u, { cache: 'no-cache' })]));
+  const got = await Promise.all(urls.map(async (u) => [u, await fresh(u)]));
 
   // 2) 하나라도 이상하면 아무것도 안 바꾼다. 404 는 새 버전에서 없어진 파일이라 치우면 된다.
   for (const [u, res] of got) {
@@ -172,28 +183,52 @@ async function refresh() {
     }
     const old = await cache.match(u, { ignoreVary: true });
     if (old && sameFile(old, res)) continue;
-    await cache.put(u, await plain(res));
+    await cache.put(u, await copy(res));
     changed += 1;
   }
   return changed;
 }
 
-// 서버가 붙여주는 꼬리표(ETag, 없으면 수정 시각 + 크기)로 같은 파일인지 본다
-function sameFile(a, b) {
-  const tag = (r) =>
-    r.headers.get('etag') || `${r.headers.get('last-modified')}|${r.headers.get('content-length')}`;
-  const ta = tag(a);
-  return ta === tag(b) && ta !== 'null|null';
+// 서버가 붙여주는 꼬리표(ETag, 없으면 수정 시각)로 같은 파일인지 본다.
+// 예전 방식(max-age 가 붙은 채)으로 담긴 건 내용이 같아도 새로 담는다.
+function sameFile(mine, theirs) {
+  const tag = (r) => r.headers.get('etag') || r.headers.get('last-modified');
+  return (
+    mine.headers.get('cache-control') === 'no-cache' && Boolean(tag(mine)) && tag(mine) === tag(theirs)
+  );
 }
 
-// 리다이렉트를 거친 응답은 Safari 가 화면 요청의 답으로 안 받아준다. 깨끗한 응답으로 옮겨 담는다.
-async function plain(res) {
-  if (!res.redirected) return res;
-  return new Response(await res.blob(), {
-    status: res.status,
-    statusText: res.statusText,
-    headers: res.headers,
-  });
+/** config.js(버전)가 서버와 다를 때만 전부 새로 받는다. 평소에는 작은 요청 하나로 끝난다. */
+async function refreshIfNew() {
+  const cache = await caches.open(SHELL_CACHE);
+  const u = abs('js/config.js');
+  const [mine, theirs] = await Promise.all([cache.match(u, { ignoreVary: true }), fresh(u)]);
+  if (mine && theirs.ok && (await mine.text()) === (await theirs.text())) return;
+  await refresh();
+}
+
+function fresh(u) {
+  return fetch(`${u}?t=${Date.now()}`, { cache: 'no-store' });
+}
+
+// 내용과 필요한 헤더만 옮겨 담는다.
+//   · no-cache 로 바꿔둔다. GitHub 이 붙인 max-age=600 을 그대로 두면, 파일을 새것으로 바꾸고
+//     새로고침해도 브라우저가 메모리에 든 옛 코드를 10분 동안 그냥 다시 쓴다.
+//   · 받아온 주소(?t=...)와 리다이렉트 흔적을 뗀다. 남아 있으면 화면 주소가 바뀌거나
+//     Safari 가 안 받아준다.
+async function copy(res) {
+  const headers = new Headers({ 'cache-control': 'no-cache' });
+  for (const name of ['content-type', 'etag', 'last-modified']) {
+    if (res.headers.has(name)) headers.set(name, res.headers.get(name));
+  }
+  return new Response(await res.blob(), { headers });
+}
+
+// 2026-12-23.1 이전의 앱은 스스로 갈아탈 줄 모른다. 그걸 들고 있으면 이 워커가 깔릴 때
+// 바로 새것으로 바꿔둔다 — 그다음에 열 때는 새 버전이 뜬다.
+async function isStuck(cache) {
+  const app = await cache.match(abs('js/app.js'), { ignoreVary: true });
+  return Boolean(app) && !(await app.text()).includes('checkForUpdate');
 }
 
 function wait(ms) {

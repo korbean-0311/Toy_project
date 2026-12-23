@@ -15,11 +15,12 @@ export function rateLink(mealId) {
  */
 export async function shareMeal(meal) {
   const url = rateLink(meal.id);
-  const text = MESSAGE[meal.meal_type];
+  // 링크를 url 로 따로 넘기면 카톡이 문구와 링크 사이에 줄을 바꾼다. 한 줄로 이어서 보낸다.
+  const text = `${MESSAGE[meal.meal_type]} ${url}`;
 
   if (navigator.share) {
     try {
-      await navigator.share({ text, url });
+      await navigator.share({ text });
       return;
     } catch (err) {
       if (err.name === 'AbortError') return; // 사용자가 취소
@@ -27,7 +28,7 @@ export async function shareMeal(meal) {
   }
 
   try {
-    await navigator.clipboard.writeText(`${text}\n${url}`);
+    await navigator.clipboard.writeText(text);
     toast('링크를 복사했어요. 카톡에 붙여넣기 하세요');
   } catch {
     prompt('이 링크를 카톡에 붙여넣으세요', url);

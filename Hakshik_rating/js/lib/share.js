@@ -1,5 +1,7 @@
-import { MEAL_LABEL } from './format.js';
 import { toast } from '../ui.js';
+
+// 카톡에 링크와 같이 나가는 말. 점심/저녁은 찍은 시각으로 자동 분류된 값을 따른다.
+const MESSAGE = { lunch: '자기야 맛점해❤️', dinner: '자기야 맛저~❤️❤️' };
 
 /** 이 기록의 평가 화면으로 바로 가는 링크. */
 export function rateLink(mealId) {
@@ -13,12 +15,11 @@ export function rateLink(mealId) {
  */
 export async function shareMeal(meal) {
   const url = rateLink(meal.id);
-  const place = meal.cafeteria?.name ?? '학식';
-  const text = `${place} ${MEAL_LABEL[meal.meal_type]} 나왔다. 별점 좀 줘 🍚`;
+  const text = MESSAGE[meal.meal_type];
 
   if (navigator.share) {
     try {
-      await navigator.share({ title: '자기는 뭘 먹을까?', text, url });
+      await navigator.share({ text, url });
       return;
     } catch (err) {
       if (err.name === 'AbortError') return; // 사용자가 취소

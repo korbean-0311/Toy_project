@@ -1,6 +1,6 @@
 import { shrink } from '../lib/photo.js';
 import { readExif } from '../lib/exif.js';
-import { currentPosition, matchCafeteria } from '../lib/geo.js';
+import { currentPosition, pinnedPosition, matchCafeteria } from '../lib/geo.js';
 import { peekCafeterias, listCafeterias, uploadPhoto, createMeal, signedUrl } from '../lib/store.js';
 import {
   mealTypeOf, MEAL_LABEL, MEAL_EMOJI, formatDate, formatTime, formatBytes, esc,
@@ -121,7 +121,7 @@ export default function upload(root) {
 
     // EXIF에 GPS가 없으면 (브라우저 카메라 촬영분은 대부분 없다) 단말 위치로 대신한다
     if (!coords) {
-      const device = await (position ?? currentPosition());
+      const device = (await (position ?? currentPosition())) ?? pinnedPosition();
       if (device) {
         coords = device;
         source = 'device';
@@ -282,12 +282,10 @@ export default function upload(root) {
     albumInput.value = '';
 
     stage.innerHTML = `
-      <div class="notice is-ok">
-        <b>올렸어요</b>
-        <span>아래 버튼으로 공유하면 상대가 바로 평가 화면으로 들어와요.</span>
-      </div>
-      <button class="btn btn-primary btn-block" id="shareBtn">공유하기</button>
-      <button class="btn btn-ghost btn-block" id="feedBtn">피드 보기</button>`;
+      <div class="btn-pair">
+        <button class="btn btn-primary" id="shareBtn">공유하기</button>
+        <button class="btn btn-ghost" id="feedBtn">피드 보기</button>
+      </div>`;
 
     stage.querySelector('#shareBtn').addEventListener('click', () => shareMeal(meal));
     stage.querySelector('#feedBtn').addEventListener('click', () => go('#/'));

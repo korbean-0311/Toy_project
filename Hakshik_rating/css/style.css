@@ -19,8 +19,6 @@
   --ok: #2f7d55;
   --notice-error-bg: #fdf4f2;
   --notice-error-line: #e9c4bf;
-  --notice-ok-bg: #f1faf5;
-  --notice-ok-line: #c3e0ce;
   --toast-bg: #211f1b;
   --toast-ink: #ffffff;
   --shadow-card: 0 2px 10px rgba(0, 0, 0, .1);
@@ -49,8 +47,6 @@
   --ok: #63c18f;
   --notice-error-bg: #2c1b18;
   --notice-error-line: #5e3a33;
-  --notice-ok-bg: #16261d;
-  --notice-ok-line: #2f5741;
   --toast-bg: #f2efe6;
   --toast-ink: #15140f;
   --shadow-card: 0 2px 10px rgba(0, 0, 0, .38);
@@ -294,6 +290,7 @@ body {
 .btn-ghost { background: var(--surface); border-color: var(--line); color: var(--ink-2); }
 .btn-ghost.danger { color: var(--danger); }
 .btn-block { display: block; width: 100%; }
+.btn-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .btn-sm { font-size: .8rem; padding: 8px 14px; border-radius: 10px; }
 .btn-xs { font-size: .74rem; padding: 5px 10px; border-radius: 8px; }
 
@@ -345,7 +342,6 @@ input:focus, select:focus {
   font-size: .92em;
 }
 .notice.is-error { border-color: var(--notice-error-line); background: var(--notice-error-bg); }
-.notice.is-ok { border-color: var(--notice-ok-line); background: var(--notice-ok-bg); }
 .notice .btn { margin-top: 6px; }
 .pad > .notice { margin: 0; }
 

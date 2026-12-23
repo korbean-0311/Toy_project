@@ -34,14 +34,42 @@ export function matchCafeteria(coords, cafeterias) {
 }
 
 /** 단말 위치권한으로 현재 좌표를 얻는다. 거부/실패하면 null. */
-export function currentPosition({ timeout = 8000 } = {}) {
-  if (!navigator.geolocation) return Promise.resolve(null);
+export async function currentPosition() {
+  return (await locate({ timeout: 8000, maximumAge: 30_000 })).coords;
+}
+
+// 설정의 '내 위치 검색' 으로 잡아둔 위치. 올릴 때 위치가 안 잡히면 이걸로 대신한다.
+// 오래되면 다른 곳에 있을 수 있으므로 잠깐만 쓴다.
+const PIN_FOR = 30 * 60_000;
+let pinned = null;
+
+/**
+ * 기억해둔 위치를 쓰지 않고 처음부터 다시 잡는다. 잡히면 기억해둔다.
+ * @returns {Promise<{coords: {lat, lng} | null, accuracy?: number, denied?: boolean}>}
+ */
+export async function searchPosition() {
+  const found = await locate({ timeout: 15_000, maximumAge: 0 });
+  if (found.coords) pinned = { coords: found.coords, at: Date.now() };
+  return found;
+}
+
+/** '내 위치 검색' 으로 잡아둔 위치 (없거나 오래됐으면 null). */
+export function pinnedPosition() {
+  return pinned && Date.now() - pinned.at < PIN_FOR ? pinned.coords : null;
+}
+
+function locate({ timeout, maximumAge }) {
+  if (!navigator.geolocation) return Promise.resolve({ coords: null });
 
   return new Promise((resolve) => {
     navigator.geolocation.getCurrentPosition(
-      (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
-      () => resolve(null),
-      { enableHighAccuracy: true, timeout, maximumAge: 30_000 },
+      ({ coords }) =>
+        resolve({
+          coords: { lat: coords.latitude, lng: coords.longitude },
+          accuracy: coords.accuracy,
+        }),
+      (err) => resolve({ coords: null, denied: err.code === err.PERMISSION_DENIED }),
+      { enableHighAccuracy: true, timeout, maximumAge },
     );
   });
 }

@@ -1,5 +1,7 @@
 import { peekCafeterias, listCafeterias, saveCafeteria, deleteCafeteria } from '../lib/store.js';
-import { currentPosition } from '../lib/geo.js';
+import {
+  currentPosition, searchPosition, matchCafeteria, distanceMeters,
+} from '../lib/geo.js';
 import { getRole, isUploader, releaseDevice, ROLES } from '../lib/auth.js';
 import { MODES, getMode, setMode } from '../theme.js';
 import { APP_VERSION, IMAGE_MAX_EDGE } from '../config.js';
@@ -17,6 +19,7 @@ export default async function settings(root) {
   // 식당은 처음에 한 번 등록하고 나면 거의 안 건드리므로 폼은 접어둔다.
   // 수정을 누르면 그때 펼친다.
   let formOpen = false;
+  let hereText = ''; // '내 위치 검색' 결과. 화면을 다시 그려도 남아 있게 들고 있는다.
 
   if (cafeterias) render();
   else root.innerHTML = spinner();
@@ -59,6 +62,20 @@ export default async function settings(root) {
           </p>
           <ul class="rows" id="rows">${rowsHtml()}</ul>
         </section>
+
+        ${
+          isUploader()
+            ? `<section class="card">
+                 <h2 class="card-title">내 위치</h2>
+                 <p class="card-desc">
+                   사진에 위치가 없으면 지금 내 위치로 식당을 찾아요.
+                   위치가 안 잡히거나 엉뚱하면 여기서 다시 잡으세요.
+                 </p>
+                 <button class="btn btn-ghost btn-block" type="button" id="locateBtn">📍 내 위치 검색</button>
+                 <p class="card-desc" id="locateLog" role="status" ${hereText ? '' : 'hidden'}>${esc(hereText)}</p>
+               </section>`
+            : ''
+        }
 
         <section class="card">
           <button type="button" class="card-toggle" id="formToggle"
@@ -158,6 +175,27 @@ export default async function settings(root) {
       </div>`;
 
     bind();
+  }
+
+  /** 잡은 위치가 어느 식당인지 한 줄로. 못 잡았으면 어떻게 하면 되는지. */
+  function describePosition({ coords, accuracy, denied }) {
+    if (denied) return '위치 권한이 꺼져 있어요. 폰 설정에서 이 앱(Safari)의 위치를 허용해주세요.';
+    if (!coords) return '위치를 못 잡았어요. 창가나 밖에서 다시 눌러보세요.';
+
+    const error = `오차 ±${Math.round(accuracy)}m`;
+    const hit = matchCafeteria(coords, cafeterias);
+    if (hit) return `${hit.cafeteria.name}에 있어요 · 등록 지점에서 ${Math.round(hit.distance)}m · ${error}`;
+
+    const [near] = cafeterias
+      .map((c) => ({ name: c.name, distance: distanceMeters(coords, c) }))
+      .sort((a, b) => a.distance - b.distance);
+    return near
+      ? `위치를 잡았어요. 근처에 등록된 식당은 없어요 · 가장 가까운 곳은 ${near.name} ${formatMeters(near.distance)} · ${error}`
+      : `위치를 잡았어요. 아직 등록된 식당이 없어요 · ${error}`;
+  }
+
+  function formatMeters(m) {
+    return m < 1000 ? `${Math.round(m)}m` : `${(m / 1000).toFixed(1)}km`;
   }
 
   /**
@@ -300,6 +338,21 @@ export default async function settings(root) {
       root.querySelectorAll('#themeSeg button').forEach((b) => {
         b.classList.toggle('is-on', b.dataset.themeMode === btn.dataset.themeMode);
       });
+    });
+
+    root.querySelector('#locateBtn')?.addEventListener('click', async (e) => {
+      e.target.disabled = true;
+      e.target.textContent = '위치 찾는 중…';
+
+      hereText = describePosition(await searchPosition());
+
+      // 찾는 사이에 화면을 다시 그렸을 수 있으니 지금 있는 것을 다시 찾아 고친다
+      const btn = root.querySelector('#locateBtn');
+      const log = root.querySelector('#locateLog');
+      btn.disabled = false;
+      btn.textContent = '📍 내 위치 검색';
+      log.textContent = hereText;
+      log.hidden = false;
     });
 
     root.querySelector('#hereBtn').addEventListener('click', async (e) => {
